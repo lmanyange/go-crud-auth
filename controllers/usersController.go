@@ -1,8 +1,13 @@
 package controllers
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"go-crud/initializers"
@@ -10,8 +15,37 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
-	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/crypto/argon2"
 )
+
+func hashPassword(password string) (string, error) {
+	salt := make([]byte, 16)
+	if _, err := rand.Read(salt); err != nil {
+		return "", err
+	}
+	hash := argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32)
+	return base64.RawStdEncoding.EncodeToString(salt) + "$" + base64.RawStdEncoding.EncodeToString(hash), nil
+}
+
+func verifyPassword(password, encoded string) error {
+	parts := strings.SplitN(encoded, "$", 2)
+	if len(parts) != 2 {
+		return errors.New("invalid hash format")
+	}
+	salt, err := base64.RawStdEncoding.DecodeString(parts[0])
+	if err != nil {
+		return err
+	}
+	hash, err := base64.RawStdEncoding.DecodeString(parts[1])
+	if err != nil {
+		return err
+	}
+	computed := argon2.IDKey([]byte(password), salt, 3, 64*1024, 4, 32)
+	if subtle.ConstantTimeCompare(computed, hash) != 1 {
+		return errors.New("password mismatch")
+	}
+	return nil
+}
 
 func Signup(c *gin.Context) {
 
@@ -26,15 +60,15 @@ func Signup(c *gin.Context) {
 		return
 	}
 
-	//Has the password
-	hash, err := bcrypt.GenerateFromPassword([]byte(body.Password), 14)
+	//Hash the password
+	hash, err := hashPassword(body.Password)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to hash password"})
 		return
 	}
 
 	//Create the user
-	user := models.User{Email: body.Email, Password: string(hash)}
+	user := models.User{Email: body.Email, Password: hash}
 	result := initializers.DB.Create(&user)
 
 	if result.Error != nil {
@@ -67,7 +101,7 @@ func Login(c *gin.Context) {
 	}
 	
 	//Compare sent password with saved hash
-	if err := bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(body.Password)); err != nil {
+	if err := verifyPassword(body.Password, user.Password); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid email or password"})
 		return
 	}
